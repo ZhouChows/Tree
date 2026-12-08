@@ -1,9 +1,24 @@
 # D-Base
 
-Linux x86-64 implementation using NASM assembly. All source files use the `.d` extension.
+实验性语言解释器，当前面向 Linux x86-64，核心实现为 NASM 汇编（源文件使用 `.d` 后缀）。
+
+## 当前类型与字面量
+
+- `number`：IEEE-754 双精度浮点数。数字运算遵循浮点语义，普通数值字面量如 `12`、`3.5`。
+- `string`：用双引号、单引号或反引号界定，例如 `"hello"`、`'hello'`、`` `hello` ``。
+- 被引号包围且内容是完整十进制数值的字符串会在数值运算中转换为 `number`：`"12.5" + '0.5'` 得到 `13`。
+- 非数值字符串保留为 `string`，可单独作为输入并原样输出；目前不能参与算术运算。
+- `+ - * /` 和括号按常见优先级求值；除数为零、非法表达式或对非数值字符串做算术时会报错。
+
+例如：
 
 ```sh
 make
-printf '12 + 6 * 3\n' | ./build/d-base
+printf '%s\n' '"12.5" + 0.5 * 2' | ./build/d-base
+# 13.5
+printf '%s\n' '`hello`' | ./build/d-base
+# hello
 make test
 ```
+
+当前只解析单行表达式；变量声明/赋值、number 变量默认值 `0.0`、模板字符串插值（`${...}`）和跨平台适配尚未实现。反引号当前只作为字符串界定符，字符串中的反斜杠转义按原样保留。

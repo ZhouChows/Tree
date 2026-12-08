@@ -1,5 +1,5 @@
+CC ?= gcc
 NASM ?= nasm
-LD ?= ld
 BUILD_DIR := build
 TARGET := $(BUILD_DIR)/d-base
 
@@ -13,7 +13,7 @@ $(BUILD_DIR)/main.o: src/main.d | $(BUILD_DIR)
 	$(NASM) -f elf64 $< -o $@
 
 $(TARGET): $(BUILD_DIR)/main.o
-	$(LD) -o $@ $<
+	$(CC) -no-pie -o $@ $<
 
 clean:
 	rm -rf $(BUILD_DIR)
