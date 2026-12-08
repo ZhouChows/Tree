@@ -1,0 +1,308 @@
+BITS 64
+DEFAULT REL
+
+; Tree project bootstrap prototype (Linux x86-64, NASM).
+; Config filename is derived from executable basename:
+;   <program-name>.treeproj.json
+; Supported config keys: ProjectStart (string), MainArguments (JSON array).
+; This prototype loads the config and Root.tree, verifies Main exists, and
+; reaches a dispatcher hook. Parsing/executing Tree function bodies remains TODO.
+
+%define FILE_CAP 8192
+
+section .rodata
+    config_suffix db ".treeproj.json", 0
+    default_config db '{"ProjectStart":"","MainArguments":[]}', 10, 0
+    root_filename db "Root.tree", 0
+    default_root db "Main=({},);", 10, 0
+    mode_read db "r", 0
+    mode_write db "w", 0
+    key_start db '"ProjectStart"', 0
+    key_args db '"MainArguments"', 0
+    main_decl db "Main=", 0
+    fmt_error db "Tree: %s", 10, 0
+    err_project db "cannot create/read project configuration", 0
+    err_root db "cannot create/read Root.tree", 0
+    err_start db "ProjectStart must be empty or a supported .Main entry", 0
+    err_main db "Main entry not found in Root.tree", 0
+    err_args db "MainArguments must be a JSON array", 0
+
+section .bss
+    config_path resb 512
+    config_buf resb FILE_CAP
+    root_buf resb FILE_CAP
+    start_value resb 512
+    args_json resb 2048
+    project_file resq 1
+    root_file resq 1
+    read_count resq 1
+    config_exists resb 1
+
+section .text
+global main
+extern fopen
+extern fclose
+extern fputs
+extern fread
+extern fwrite
+extern strstr
+extern strchr
+extern snprintf
+extern fprintf
+extern stderr
+
+main:
+    push rbp
+    mov rbp, rsp
+    push r12
+    push r13
+    push r14
+    sub rsp, 8                    ; align stack for libc calls
+
+    ; argv[0] basename -> <basename>.treeproj.json
+    mov r12, rsi
+    mov rdi, [r12]
+    mov rsi, '/'
+    call strrchr wrt ..plt
+    test rax, rax
+    jz .basename_ready
+    lea rdi, [rax + 1]
+.basename_ready:
+    mov rsi, config_path
+    mov edx, 512
+    lea rcx, [config_suffix]
+    mov eax, 0
+    ; snprintf(dest, size, "%s%s", basename, suffix)
+    ; Format is assembled locally to avoid extra format data.
+    mov r13, rdi
+    lea rdi, [config_path]
+    mov esi, 512
+    lea rdx, [path_format]
+    mov rcx, r13
+    lea r8, [config_suffix]
+    xor eax, eax
+    call snprintf wrt ..plt
+
+    ; Open or create the project-specific config.
+    lea rdi, [config_path]
+    lea rsi, [mode_read]
+    call fopen wrt ..plt
+    test rax, rax
+    jnz .read_config
+    lea rdi, [config_path]
+    lea rsi, [mode_write]
+    call fopen wrt ..plt
+    test rax, rax
+    jz .project_error
+    mov [project_file], rax
+    lea rdi, [default_config]
+    mov rsi, [project_file]
+    call fputs wrt ..plt
+    mov rdi, [project_file]
+    call fclose wrt ..plt
+    lea rdi, [config_path]
+    lea rsi, [mode_read]
+    call fopen wrt ..plt
+    test rax, rax
+    jz .project_error
+.read_config:
+    mov [project_file], rax
+    lea rdi, [config_buf]
+    mov esi, 1
+    mov edx, FILE_CAP - 1
+    mov rcx, [project_file]
+    call fread wrt ..plt
+    mov [read_count], rax
+    mov byte [config_buf + rax], 0
+    mov rdi, [project_file]
+    call fclose wrt ..plt
+
+    ; ProjectStart defaults to Root.tree.Main; empty value has same meaning.
+    lea rdi, [config_buf]
+    lea rsi, [key_start]
+    call strstr wrt ..plt
+    test rax, rax
+    jz .start_default
+    lea rdi, [rax + 14]           ; after "ProjectStart"
+    mov rsi, ':'
+    call strchr wrt ..plt
+    test rax, rax
+    jz .start_error
+    lea r14, [rax + 1]
+    call skip_json_space
+    cmp byte [r14], '"'
+    jne .start_error
+    inc r14
+    lea rdi, [r14]
+    mov rsi, '"'
+    call strchr wrt ..plt
+    test rax, rax
+    jz .start_error
+    mov rcx, rax
+    sub rcx, r14
+    cmp rcx, 511
+    ja .start_error
+    lea rdi, [start_value]
+    mov rsi, r14
+    mov rdx, rcx
+    call copy_bytes
+    mov byte [start_value + rcx], 0
+    test rcx, rcx
+    jz .start_default
+    jmp .validate_start
+.start_default:
+    mov byte [start_value], 0
+.validate_start:
+    ; Initial loader currently supports the default Root.tree.Main entry only.
+    cmp byte [start_value], 0
+    je .load_root
+    lea rdi, [start_value]
+    lea rsi, [root_entry]
+    call strcmp wrt ..plt
+    test eax, eax
+    jne .start_error
+
+.load_root:
+    ; Parse and retain MainArguments JSON array text for the future runtime.
+    lea rdi, [config_buf]
+    lea rsi, [key_args]
+    call strstr wrt ..plt
+    test rax, rax
+    jz .empty_args
+    lea rdi, [rax + 15]           ; after "MainArguments"
+    mov rsi, ':'
+    call strchr wrt ..plt
+    test rax, rax
+    jz .args_error
+    lea r14, [rax + 1]
+    call skip_json_space
+    cmp byte [r14], '['
+    jne .args_error
+    mov rdi, r14
+    mov rsi, ']'
+    call strchr wrt ..plt
+    test rax, rax
+    jz .args_error
+    mov rcx, rax
+    sub rcx, r14
+    inc rcx
+    cmp rcx, 2047
+    ja .args_error
+    lea rdi, [args_json]
+    mov rsi, r14
+    mov rdx, rcx
+    call copy_bytes
+    mov byte [args_json + rcx], 0
+    jmp .open_root
+.empty_args:
+    mov byte [args_json], '['
+    mov byte [args_json + 1], ']'
+    mov byte [args_json + 2], 0
+
+.open_root:
+    lea rdi, [root_filename]
+    lea rsi, [mode_read]
+    call fopen wrt ..plt
+    test rax, rax
+    jnz .read_root
+    lea rdi, [root_filename]
+    lea rsi, [mode_write]
+    call fopen wrt ..plt
+    test rax, rax
+    jz .root_error
+    mov [root_file], rax
+    lea rdi, [default_root]
+    mov rsi, [root_file]
+    call fputs wrt ..plt
+    mov rdi, [root_file]
+    call fclose wrt ..plt
+    lea rdi, [root_filename]
+    lea rsi, [mode_read]
+    call fopen wrt ..plt
+    test rax, rax
+    jz .root_error
+.read_root:
+    mov [root_file], rax
+    lea rdi, [root_buf]
+    mov esi, 1
+    mov edx, FILE_CAP - 1
+    mov rcx, [root_file]
+    call fread wrt ..plt
+    mov byte [root_buf + rax], 0
+    mov rdi, [root_file]
+    call fclose wrt ..plt
+
+    lea rdi, [root_buf]
+    lea rsi, [main_decl]
+    call strstr wrt ..plt
+    test rax, rax
+    jz .main_error
+    mov rdi, rax
+    lea rsi, [args_json]
+    call tree_dispatch_main
+    xor eax, eax
+    jmp .return
+
+.project_error:
+    lea rsi, [err_project]
+    jmp .report
+.root_error:
+    lea rsi, [err_root]
+    jmp .report
+.start_error:
+    lea rsi, [err_start]
+    jmp .report
+.main_error:
+    lea rsi, [err_main]
+    jmp .report
+.args_error:
+    lea rsi, [err_args]
+.report:
+    mov rdi, [stderr wrt ..got]
+    lea rdi, [fmt_error]
+    mov rdx, rsi
+    xor eax, eax
+    call fprintf wrt ..plt
+    mov eax, 1
+.return:
+    add rsp, 8
+    pop r14
+    pop r13
+    pop r12
+    leave
+    ret
+
+; TODO: Parse Root.tree, instantiate node tree, bind MainArguments, execute Main.
+tree_dispatch_main:
+    ret
+
+skip_json_space:
+.loop:
+    cmp byte [r14], ' '
+    je .advance
+    cmp byte [r14], 9
+    je .advance
+    cmp byte [r14], 10
+    je .advance
+    cmp byte [r14], 13
+    jne .done
+.advance:
+    inc r14
+    jmp .loop
+.done:
+    ret
+
+; copy_bytes(dst, src, count)
+copy_bytes:
+    test rdx, rdx
+    jz .done
+    mov rcx, rdx
+    rep movsb
+.done:
+    ret
+
+section .rodata
+path_format db "%s%s", 0
+root_entry db "Root.tree.Main", 0
+
+section .note.GNU-stack noalloc noexec nowrite progbits
