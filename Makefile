@@ -1,7 +1,7 @@
 CC ?= gcc
 NASM ?= nasm
 BUILD_DIR := build
-TARGET := $(BUILD_DIR)/d-base
+TARGET := $(BUILD_DIR)/Tree
 
 .PHONY: all clean test
 all: $(TARGET)
@@ -9,7 +9,7 @@ all: $(TARGET)
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(BUILD_DIR)/main.o: src/main.d | $(BUILD_DIR)
+$(BUILD_DIR)/main.o: src/main.tree | $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)
 	$(NASM) -f elf64 $< -o $@
 
