@@ -1,27 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 program=${1:-build/Tree}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-cp "$program" "$work/Tree"
-cd "$work"
-
-./Tree
-[[ -f Tree.treeproj.json ]]
-[[ -f Root.tree ]]
-
-cat > Tree.treeproj.json <<'JSON'
-{"ProjectStart":"Root.tree.Main","MainArguments":[1,"x"]}
-JSON
-./Tree
-
-cat > Tree.treeproj.json <<'JSON'
-{"ProjectStart":"","MainArguments":[]}
-JSON
-printf 'NoMain=({},);\n' > Root.tree
-if ./Tree >/dev/null 2>&1; then
-  echo 'FAIL: missing Main accepted' >&2
+actual=$(printf '1 + 2 * 3\n(1 + 2) * 3\n20 / 4 - 1\n:quit\n' | "$program" | sed '/^Tree> /d' | tr -d '\r')
+expected=$(printf '7\n9\n4\n')
+if [[ "$actual" != "$expected" ]]; then
+  echo "FAIL: unexpected REPL output:" >&2
+  printf '%s\n' "$actual" >&2
   exit 1
 fi
-
-echo 'Tree bootstrap tests passed.'
+echo 'Tree console arithmetic tests passed.'

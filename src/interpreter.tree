@@ -1,0 +1,235 @@
+BITS 64
+DEFAULT REL
+
+; Tree console prototype. NASM x86-64, System V ABI, libc only for console IO
+; and decimal conversion. Language expressions: number [+- number] and
+; number [*/ number], with precedence, parentheses, unary signs, whitespace.
+; One expression is evaluated per input line until EOF.
+
+%define LINE_CAP 4096
+
+section .rodata
+    prompt      db "Tree> ", 0
+    number_fmt  db "%.15g", 10, 0
+    error_text  db "Error: malformed expression", 10, 0
+    quit_text   db ":quit", 0
+
+section .bss
+    line        resb LINE_CAP
+    cursor      resq 1
+    endptr      resq 1
+    parse_error resb 1
+
+section .text
+global main
+extern fgets
+extern stdin
+extern printf
+extern strtod
+extern strcmp
+
+main:
+    push rbp
+    mov rbp, rsp
+    push r12
+    sub rsp, 8                    ; align stack for libc calls
+.loop:
+    lea rdi, [prompt]
+    xor eax, eax
+    call printf wrt ..plt
+
+    lea rdi, [line]
+    mov esi, LINE_CAP
+    mov rdx, [stdin wrt ..got]
+    call fgets wrt ..plt
+    test rax, rax
+    jz .done
+
+    lea rdi, [line]
+    lea rsi, [quit_text]
+    call strcmp wrt ..plt
+    test eax, eax
+    jz .done
+
+    lea rax, [line]
+    mov [cursor], rax
+    mov byte [parse_error], 0
+    call parse_expression
+    movsd xmm12, xmm0
+    call skip_space
+    cmp byte [parse_error], 0
+    jne .bad_line
+    cmp byte [rax], 0
+    jne .bad_line
+
+    lea rdi, [number_fmt]
+    mov eax, 1                    ; printf receives one double in XMM0
+    movapd xmm0, xmm12
+    call printf wrt ..plt
+    jmp .loop
+
+.bad_line:
+    lea rdi, [error_text]
+    xor eax, eax
+    call printf wrt ..plt
+    jmp .loop
+.done:
+    xor eax, eax
+    add rsp, 8
+    pop r12
+    leave
+    ret
+
+; Return current cursor in RAX, skipping ASCII whitespace.
+skip_space:
+.loop:
+    mov rax, [cursor]
+    movzx ecx, byte [rax]
+    cmp cl, ' '
+    je .advance
+    cmp cl, 9
+    je .advance
+    cmp cl, 10
+    je .advance
+    cmp cl, 13
+    je .advance
+    ret
+.advance:
+    inc rax
+    mov [cursor], rax
+    jmp .loop
+
+; expression := term (('+'|'-') term)*
+parse_expression:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    call parse_term
+    movsd [rbp - 8], xmm0
+.loop:
+    call skip_space
+    mov al, [rax]
+    cmp al, '+'
+    je .operator
+    cmp al, '-'
+    jne .done
+.operator:
+    mov [rbp - 16], al
+    inc rax
+    mov [cursor], rax
+    call parse_term
+    cmp byte [parse_error], 0
+    jne .done
+    cmp byte [rbp - 16], '+'
+    je .add
+    movsd xmm1, [rbp - 8]
+    subsd xmm1, xmm0
+    movapd xmm0, xmm1
+    jmp .store
+.add:
+    addsd xmm0, [rbp - 8]
+.store:
+    movsd [rbp - 8], xmm0
+    jmp .loop
+.done:
+    movsd xmm0, [rbp - 8]
+    leave
+    ret
+
+; term := factor (('*'|'/') factor)*
+parse_term:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    call parse_factor
+    movsd [rbp - 8], xmm0
+.loop:
+    call skip_space
+    mov al, [rax]
+    cmp al, '*'
+    je .operator
+    cmp al, '/'
+    jne .done
+.operator:
+    mov [rbp - 16], al
+    inc rax
+    mov [cursor], rax
+    call parse_factor
+    cmp byte [parse_error], 0
+    jne .done
+    cmp byte [rbp - 16], '*'
+    je .multiply
+    ucomisd xmm0, [zero_value]
+    je .invalid
+    movsd xmm1, [rbp - 8]
+    divsd xmm1, xmm0
+    movapd xmm0, xmm1
+    jmp .store
+.multiply:
+    mulsd xmm0, [rbp - 8]
+.store:
+    movsd [rbp - 8], xmm0
+    jmp .loop
+.invalid:
+    mov byte [parse_error], 1
+.done:
+    movsd xmm0, [rbp - 8]
+    leave
+    ret
+
+; factor := number | '(' expression ')' | ('+'|'-') factor
+parse_factor:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 16
+    call skip_space
+    mov al, [rax]
+    cmp al, '+'
+    je .unary_plus
+    cmp al, '-'
+    je .unary_minus
+    cmp al, '('
+    je .parenthesized
+
+    mov rdi, [cursor]
+    lea rsi, [endptr]
+    call strtod wrt ..plt
+    mov rdx, [endptr]
+    cmp rdx, [cursor]
+    je .invalid
+    mov [cursor], rdx
+    leave
+    ret
+.unary_plus:
+    inc qword [cursor]
+    call parse_factor
+    leave
+    ret
+.unary_minus:
+    inc qword [cursor]
+    call parse_factor
+    xorpd xmm1, xmm1
+    subsd xmm1, xmm0
+    movapd xmm0, xmm1
+    leave
+    ret
+.parenthesized:
+    inc qword [cursor]
+    call parse_expression
+    call skip_space
+    cmp byte [rax], ')'
+    jne .invalid
+    inc rax
+    mov [cursor], rax
+    leave
+    ret
+.invalid:
+    mov byte [parse_error], 1
+    xorpd xmm0, xmm0
+    leave
+    ret
+
+section .rodata
+zero_value dq 0.0
+
+section .note.GNU-stack noalloc noexec nowrite progbits

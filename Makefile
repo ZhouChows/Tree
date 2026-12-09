@@ -9,11 +9,11 @@ all: $(TARGET)
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(BUILD_DIR)/tree_main.o: src/tree_main.tree | $(BUILD_DIR)
+$(BUILD_DIR)/interpreter.o: src/interpreter.tree | $(BUILD_DIR)
 	mkdir -p $(BUILD_DIR)
 	$(NASM) -f elf64 $< -o $@
 
-$(TARGET): $(BUILD_DIR)/tree_main.o
+$(TARGET): $(BUILD_DIR)/interpreter.o
 	$(CC) -no-pie -o $@ $<
 
 clean:

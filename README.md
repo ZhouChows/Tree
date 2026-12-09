@@ -1,25 +1,10 @@
 # Tree
 
-Tree 是 Linux x86-64/NASM 汇编编写的节点树语言实验原型。语言源文件使用 `.tree` 后缀。仓库名应为 `Tree`；若 GitHub 尚未重命名仓库，仓库地址目前仍可能显示为 `ZhouChows/D-Base`。
+Tree 是一个使用 NASM 汇编实现的 x86-64 控制台语言原型。源码文件使用 `.tree` 后缀。当前仓库名为 `Tree`。
 
-## 项目引导原型
+## 构建和启动
 
-程序以可执行文件 basename 作为项目名，并在当前工作目录查找/创建 `<项目名>.treeproj.json`。配置格式：
-
-```json
-{
-  "ProjectStart": "",
-  "MainArguments": []
-}
-```
-
-`ProjectStart` 为空或缺省时表示 `Root.tree.Main`。`MainArguments` 缺省时默认为空数组。程序查找/创建 `Root.tree`，默认内容为：
-
-```tree
-Main=({},);
-```
-
-构建和运行：
+需要 Linux x86-64、NASM、GCC/系统 C 运行库：
 
 ```sh
 make
@@ -27,10 +12,31 @@ make
 make test
 ```
 
-原型会发现或初始化项目配置与根文件、读取入口配置、保留 MainArguments 的 JSON 数组文本，并验证根文件中有 `Main=`。当前只接受默认入口或显式 `Root.tree.Main`。
+REPL 每行接收一个表达式，遇到 EOF 或 `:quit` 退出。例如：
 
-## 实现范围与限制
+```text
+Tree> 1 + 2 * 3
+7
+Tree> (1 + 2) * 3
+9
+```
 
-目前这是启动协议骨架，不是完整解释器：JSON 读取是轻量原型（仅支持简单字符串入口和无嵌套数组的 MainArguments 文本），`MainArguments` 尚未绑定为参数节点；`Root.tree` 仅做 `Main=` 标记检查，函数体未解析或执行；`ProjectStart` 尚不支持任意文件/节点路径。节点树实例化、赋值引用语义、点号访问、函数调用和数值求值需后续实现。
+## 目前可执行的语法
 
-所有运行时代码使用 NASM 汇编并存放于 `.tree` 文件中，C 库只提供 Linux 文件与启动 ABI。
+- 十进制双精度数值字面量（不加引号）
+- `+ - * /`、一元正负号、括号、空白
+- 四则运算优先级和每行表达式求值
+- 以 EOF 或 REPL 命令 `:quit` 结束控制台
+
+除数为零和语法错误会显示错误提示。语言语法没有加入 `if`/`switch` 等英文关键字。
+
+## 后续语法目标（尚未实现）
+
+语言设计以节点树为核心：节点的属性/函数均为子节点，通过 `.` 访问；`=` 赋值；函数定义形如 `name=({body},parameters);`，调用形如 `name(arguments)`。返回使用 `~!~`，循环退出使用 `!~`。循环和 switch 的草案形式为：
+
+```tree
+(i=0; i<10; i=i+1) { i }
+(compare) ? "result1":{}; "result2":{};
+```
+
+当前 REPL 只实现数值表达式求值，**尚未实现变量/对象节点、赋值、函数定义及调用、switch、for 循环、return/break、项目配置文件加载或 Root.tree.Main 启动**。这些语法先作为设计草案记录，后续需逐步实现并为对象引用、作用域、循环状态和函数返回值明确运行时语义。
